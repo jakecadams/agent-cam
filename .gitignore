@@ -1,0 +1,8 @@
+.DS_Store
+/cam
+.build/
+*.jpg
+*.jpeg
+*.png
+*.mp4
+*.mov
