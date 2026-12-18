@@ -13,6 +13,7 @@ Before capturing, respect `agent_policy` in the user's config (check with `cam c
 
 - **`explicit` (default):** Only capture when the user explicitly asks you to look, snap a frame, take a burst, or record a clip. Never activate the camera or microphone proactively mid-task.
 - **`proactive`:** You may capture when physical visual context directly helps solve the active task.
+- **Confirmation popup (`confirm: true` by default):** Before activating the camera or mic, `cam` displays a native macOS **Allow / Cancel** dialog (auto-cancels after 60s). If the user clicks Cancel or it times out, stop immediately — do not retry automatically and never run `cam config set confirm false` unless the user explicitly asks you to disable confirmation prompts.
 - **Notifications:** Never pass `--no-notify` on agent-initiated captures unless the user explicitly asks for silent capture. The macOS notification is the user's live cue that capture started.
 
 ## 2. Choose the Right Mode

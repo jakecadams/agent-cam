@@ -74,6 +74,7 @@ Every capture command prints the primary file path to `stdout` (so `open "$(cam 
 --warmup <sec>            Auto-exposure settle time before capture (default: 0.8)
 --interval <sec>          Seconds between burst frames (default: 0.5)
 --sheet / --no-sheet      Toggle contact sheet generation on burst (default: on)
+--confirm                 Force Allow/Cancel confirmation popup (default: on in config)
 --notify / --no-notify    Override macOS notification banner
 --no-fallback             Fail instead of falling back if configured device is unplugged
 --json                    Output structured JSON metadata
@@ -112,6 +113,7 @@ Config is stored at `~/.config/cam/config.json` (or `$XDG_CONFIG_HOME/cam/config
   "clip_duration": 5,
   "clip_fps": 15,
   "clip_max_height": 720,
+  "confirm": true,
   "notify": true,
   "retention_days": 7,
   "snap_max_height": 1080,
@@ -134,9 +136,13 @@ Supported environment overrides (precedence: CLI flag > env var > config file):
 
 ## Privacy & macOS Permissions
 
+- **Built-in confirmation gate (`confirm: true` by default):** Before opening the camera or mic, `cam` opens a native macOS **Allow / Cancel** dialog naming the exact camera (and microphone for clips). Pressing Return does not approve it—you must explicitly click **Allow**—so typing in another window cannot accidentally trigger capture, and unanswered dialogs auto-cancel after 60 seconds. There is intentionally no `--no-confirm` CLI flag; to disable prompts permanently, run:
+  ```bash
+  cam config set confirm false
+  ```
 - **Camera & Microphone permissions (TCC):** macOS grants access to the parent terminal or IDE app running `cam`. The first capture triggers the standard macOS approval dialog; run `cam doctor` anytime to inspect permission status.
 - **Notifications:** `notify` defaults to `true`, sending a macOS notification banner whenever capture starts. If notifications don't appear, check **System Settings → Notifications → Script Editor**.
-- **Agent trigger policy:** `agent_policy` defaults to `"explicit"` — the bundled skill instructs agents to capture only when you directly ask. To let agents capture proactively when visual context helps (still firing notifications), run:
+- **Agent trigger policy:** `agent_policy` defaults to `"explicit"` — the bundled skill instructs agents to capture only when you directly ask. To let agents capture proactively when visual context helps (still prompting/notifying), run:
   ```bash
   cam config set agent_policy proactive
   ```

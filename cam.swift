@@ -48,6 +48,7 @@ struct CamConfig: Codable {
     var warmup_seconds: Double
     var cache_dir: String
     var retention_days: Int
+    var confirm: Bool
     var notify: Bool
     var agent_policy: String
 
@@ -67,6 +68,7 @@ struct CamConfig: Codable {
             warmup_seconds: 0.8,
             cache_dir: defaultCacheDirPath(),
             retention_days: 7,
+            confirm: true,
             notify: true,
             agent_policy: "explicit"
         )
@@ -87,6 +89,7 @@ struct CamConfig: Codable {
         warmup_seconds: Double,
         cache_dir: String,
         retention_days: Int,
+        confirm: Bool,
         notify: Bool,
         agent_policy: String
     ) {
@@ -104,6 +107,7 @@ struct CamConfig: Codable {
         self.warmup_seconds = warmup_seconds
         self.cache_dir = cache_dir
         self.retention_days = retention_days
+        self.confirm = confirm
         self.notify = notify
         self.agent_policy = agent_policy
     }
@@ -125,6 +129,7 @@ struct CamConfig: Codable {
         self.warmup_seconds = try c.decodeIfPresent(Double.self, forKey: .warmup_seconds) ?? d.warmup_seconds
         self.cache_dir = try c.decodeIfPresent(String.self, forKey: .cache_dir) ?? d.cache_dir
         self.retention_days = try c.decodeIfPresent(Int.self, forKey: .retention_days) ?? d.retention_days
+        self.confirm = try c.decodeIfPresent(Bool.self, forKey: .confirm) ?? d.confirm
         self.notify = try c.decodeIfPresent(Bool.self, forKey: .notify) ?? d.notify
         self.agent_policy = try c.decodeIfPresent(String.self, forKey: .agent_policy) ?? d.agent_policy
     }
@@ -249,6 +254,49 @@ func sendNotification(title: String, message: String) {
     proc.standardOutput = FileHandle.nullDevice
     proc.standardError = FileHandle.nullDevice
     try? proc.run()
+}
+
+func requireCaptureConfirmation(title: String, details: String, symbolName: String, timeoutSeconds: Double = 60.0) {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+
+    let alert = NSAlert()
+    alert.alertStyle = .informational
+    alert.messageText = title
+    alert.informativeText = details
+    if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "Camera") {
+        let cfg = NSImage.SymbolConfiguration(pointSize: 36, weight: .regular)
+        alert.icon = img.withSymbolConfiguration(cfg) ?? img
+    }
+
+    let allowBtn = alert.addButton(withTitle: "Allow")
+    let cancelBtn = alert.addButton(withTitle: "Cancel")
+    // Require an explicit click on Allow so typing in another window can't accidentally approve.
+    allowBtn.keyEquivalent = ""
+    cancelBtn.keyEquivalent = "\u{1b}"
+
+    alert.window.level = .floating
+    alert.window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+
+    var timedOut = false
+    let timer = Timer(timeInterval: timeoutSeconds, repeats: false) { _ in
+        timedOut = true
+        app.abortModal()
+    }
+    RunLoop.main.add(timer, forMode: .modalPanel)
+    RunLoop.main.add(timer, forMode: .common)
+
+    app.activate(ignoringOtherApps: true)
+    let response = alert.runModal()
+    timer.invalidate()
+    alert.window.orderOut(nil)
+
+    if timedOut {
+        fail("Capture confirmation timed out after \(Int(timeoutSeconds))s.", code: 125)
+    }
+    if response != .alertFirstButtonReturn {
+        fail("Capture cancelled by user.", code: 130)
+    }
 }
 
 func ensureCacheDirAndPrune(config: CamConfig) -> URL {
@@ -1277,7 +1325,7 @@ struct ParsedArgs {
 
 let booleanFlags: Set<String> = [
     "--json", "--no-audio", "--audio", "--no-notify", "--notify",
-    "--sheet", "--no-sheet", "--no-fallback", "-h", "--help", "--version",
+    "--confirm", "--sheet", "--no-sheet", "--no-fallback", "-h", "--help", "--version",
 ]
 
 func parseArgs(_ raw: [String]) -> ParsedArgs {
@@ -1352,6 +1400,7 @@ func printUsage() {
       --warmup <sec>            Auto-exposure settle time in seconds (default: 0.8)
       --interval <sec>          Seconds between burst frames (default: 0.5)
       --sheet / --no-sheet      Generate contact sheet on burst (default: on)
+      --confirm                 Force Allow/Cancel confirmation popup (default: on in config)
       --notify / --no-notify    Override macOS capture notification
       --no-fallback             Fail instead of falling back if preferred device is unplugged
       --json                    Print structured JSON metadata to stdout
@@ -1502,6 +1551,7 @@ func cmdDoctor(_ parsed: ParsedArgs) {
             "config_error": parseErr ?? NSNull(),
             "env_overrides": activeEnv,
             "agent_policy": cfg.agent_policy,
+            "confirm": cfg.confirm,
             "notify": cfg.notify,
             "cache_dir": cachePath,
             "cache_writable": cacheWritable,
@@ -1559,9 +1609,9 @@ func cmdDoctor(_ parsed: ParsedArgs) {
     if let err = parseErr {
         print("  [warn] Config (\(configFileURL.path)): parse error (\(err)); using defaults")
     } else if FileManager.default.fileExists(atPath: configFileURL.path) {
-        print("  [ok]   Config: \(configFileURL.path) (agent_policy=\(cfg.agent_policy), notify=\(cfg.notify))")
+        print("  [ok]   Config: \(configFileURL.path) (confirm=\(cfg.confirm), agent_policy=\(cfg.agent_policy), notify=\(cfg.notify))")
     } else {
-        print("  [ok]   Config: using defaults (will create \(configFileURL.path) on first run)")
+        print("  [ok]   Config: using defaults (confirm=\(cfg.confirm), will create \(configFileURL.path) on first run)")
     }
 
     if !activeEnv.isEmpty {
@@ -1581,8 +1631,6 @@ func cmdDoctor(_ parsed: ParsedArgs) {
 }
 
 func cmdSnap(_ parsed: ParsedArgs, config: CamConfig) {
-    ensureMediaPermission(for: .video)
-
     let explicitDevice = optionValue(parsed, "--device", "-d")
     let allowFallback = !parsed.flags.contains("--no-fallback")
     let resolved = resolveVideoDevice(explicitOverride: explicitDevice, config: config, allowFallback: allowFallback)
@@ -1591,7 +1639,18 @@ func cmdSnap(_ parsed: ParsedArgs, config: CamConfig) {
     let maxHeight = optionValue(parsed, "--max-height", "--res").flatMap(Int.init) ?? config.snap_max_height
     let quality = optionValue(parsed, "--quality").flatMap(Double.init) ?? config.snap_quality
     let warmup = optionValue(parsed, "--warmup").flatMap(Double.init) ?? config.warmup_seconds
+    let shouldConfirm = config.confirm || parsed.flags.contains("--confirm")
     let shouldNotify = parsed.flags.contains("--no-notify") ? false : (parsed.flags.contains("--notify") ? true : config.notify)
+
+    if shouldConfirm {
+        requireCaptureConfirmation(
+            title: "Allow camera snapshot?",
+            details: "cam wants to capture a single frame from \"\(resolved.device.localizedName)\".",
+            symbolName: "camera.fill"
+        )
+    }
+
+    ensureMediaPermission(for: .video)
 
     let outURL: URL
     if let explicitOut = optionValue(parsed, "-o", "--output") {
@@ -1635,8 +1694,6 @@ func cmdSnap(_ parsed: ParsedArgs, config: CamConfig) {
 }
 
 func cmdBurst(_ parsed: ParsedArgs, config: CamConfig) {
-    ensureMediaPermission(for: .video)
-
     let explicitDevice = optionValue(parsed, "--device", "-d")
     let allowFallback = !parsed.flags.contains("--no-fallback")
     let resolved = resolveVideoDevice(explicitOverride: explicitDevice, config: config, allowFallback: allowFallback)
@@ -1664,7 +1721,18 @@ func cmdBurst(_ parsed: ParsedArgs, config: CamConfig) {
     let quality = optionValue(parsed, "--quality").flatMap(Double.init) ?? config.snap_quality
     let warmup = optionValue(parsed, "--warmup").flatMap(Double.init) ?? config.warmup_seconds
     let makeSheet = parsed.flags.contains("--no-sheet") ? false : (parsed.flags.contains("--sheet") ? true : config.burst_sheet)
+    let shouldConfirm = config.confirm || parsed.flags.contains("--confirm")
     let shouldNotify = parsed.flags.contains("--no-notify") ? false : (parsed.flags.contains("--notify") ? true : config.notify)
+
+    if shouldConfirm {
+        requireCaptureConfirmation(
+            title: "Allow camera burst?",
+            details: String(format: "cam wants to capture %d frames (%.1fs apart) from \"%@\".", count, interval, resolved.device.localizedName),
+            symbolName: "camera.fill"
+        )
+    }
+
+    ensureMediaPermission(for: .video)
 
     let burstDir: URL
     var customSheetURL: URL? = nil
@@ -1756,16 +1824,10 @@ func cmdBurst(_ parsed: ParsedArgs, config: CamConfig) {
 }
 
 func cmdClip(_ parsed: ParsedArgs, config: CamConfig) {
-    ensureMediaPermission(for: .video)
-
     let explicitDevice = optionValue(parsed, "--device", "-d")
     let explicitAudio = optionValue(parsed, "--audio-device")
     let allowFallback = !parsed.flags.contains("--no-fallback")
     let audioEnabled = parsed.flags.contains("--no-audio") ? false : (parsed.flags.contains("--audio") ? true : config.audio_enabled)
-
-    if audioEnabled {
-        ensureMediaPermission(for: .audio)
-    }
 
     let resolvedVideo = resolveVideoDevice(explicitOverride: explicitDevice, config: config, allowFallback: allowFallback)
     if let note = resolvedVideo.note { eprintln("Note: \(note)") }
@@ -1796,7 +1858,37 @@ func cmdClip(_ parsed: ParsedArgs, config: CamConfig) {
     let maxHeight = optionValue(parsed, "--max-height", "--res").flatMap(Int.init) ?? config.clip_max_height
     let fps = optionValue(parsed, "--fps").flatMap(Int.init) ?? config.clip_fps
     let warmup = optionValue(parsed, "--warmup").flatMap(Double.init) ?? config.warmup_seconds
+    let shouldConfirm = config.confirm || parsed.flags.contains("--confirm")
     let shouldNotify = parsed.flags.contains("--no-notify") ? false : (parsed.flags.contains("--notify") ? true : config.notify)
+
+    if shouldConfirm {
+        let title = (resolvedAudio != nil) ? "Allow video + audio recording?" : "Allow video recording?"
+        let details: String
+        if let a = resolvedAudio {
+            details = String(
+                format: "cam wants to record a %.1fs clip from camera \"%@\" and microphone \"%@\".",
+                duration,
+                resolvedVideo.device.localizedName,
+                a.device.localizedName
+            )
+        } else {
+            details = String(
+                format: "cam wants to record a %.1fs video-only clip from camera \"%@\".",
+                duration,
+                resolvedVideo.device.localizedName
+            )
+        }
+        requireCaptureConfirmation(
+            title: title,
+            details: details,
+            symbolName: "video.fill"
+        )
+    }
+
+    ensureMediaPermission(for: .video)
+    if resolvedAudio != nil {
+        ensureMediaPermission(for: .audio)
+    }
 
     let outURL: URL
     if let explicitOut = optionValue(parsed, "-o", "--output") {
@@ -1929,6 +2021,9 @@ func cmdConfig(_ parsed: ParsedArgs) {
         case "retention_days":
             guard let n = Int(val), n >= 0 else { fail("Expected non-negative integer for retention_days") }
             updated.retention_days = n
+        case "confirm":
+            guard let b = parseBool(val) else { fail("Expected boolean for confirm") }
+            updated.confirm = b
         case "notify":
             guard let b = parseBool(val) else { fail("Expected boolean for notify") }
             updated.notify = b
